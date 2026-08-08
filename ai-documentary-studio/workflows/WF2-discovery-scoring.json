@@ -1,0 +1,47 @@
+{
+  "name": "WF2 — Discovery & Scoring",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "days", "daysInterval": 1, "triggerAtHour": 5 }] }
+      },
+      "id": "sched",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_HOST }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_MAIN }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON.\"},\n    {\"role\":\"user\",\"content\":\"Score this documentary topic candidate 0-100 for: evergreen value, public-domain source coverage, niche fit. Return {\\\"topic\\\":\\\"...\\\",\\\"score\\\":0,\\\"angle\\\":\\\"...\\\"}. Candidate: {{ $json.candidate }}\"}\n  ]\n}"
+      },
+      "id": "score",
+      "name": "Score Topic (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "notes": "Feed candidates from RSS/Reddit/Wikipedia trending upstream (add source nodes). Output {candidate}."
+    },
+    {
+      "parameters": {
+        "command": "=printf '%s\\n' {{ JSON.stringify(JSON.stringify(JSON.parse($json.message.content))) }} >> /data/renders/_analytics/topics_queue.jsonl"
+      },
+      "id": "queue",
+      "name": "Append topics_queue.jsonl",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [900, 300],
+      "notes": "WF1 Topic Manager pops the highest-score row from here."
+    }
+  ],
+  "connections": {
+    "Daily Schedule": { "main": [[{ "node": "Score Topic (Ollama)", "type": "main", "index": 0 }]] },
+    "Score Topic (Ollama)": { "main": [[{ "node": "Append topics_queue.jsonl", "type": "main", "index": 0 }]] }
+  },
+  "settings": {},
+  "pinData": {}
+}
