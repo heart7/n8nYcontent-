@@ -1,0 +1,81 @@
+# AI Documentary Studio — Caddy reverse proxy (HTTPS for n8n)
+# Caddy auto-provisions and renews Let's Encrypt TLS certs.
+# Only n8n is exposed publicly; Ollama / ComfyUI / media-worker stay on the
+# internal Docker network and must NOT be proxied to the internet.
+#
+# Usage: run Caddy as an extra service (see docker-compose.caddy.yml snippet at
+# the bottom) or on the host. Replace n8n.yourdomain.com with your real domain
+# and set an email for ACME notifications.
+
+{
+	# ACME account email (Let's Encrypt expiry notices)
+	email admin@yourdomain.com
+}
+
+# ---- n8n (the ONLY public endpoint) --------------------------------------
+n8n.yourdomain.com {
+	encode gzip zstd
+
+	# n8n needs WebSocket upgrades for the editor + push notifications.
+	reverse_proxy n8n:5678 {
+		flush_interval -1
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	# Reasonable upload ceiling for binary data / imported workflows.
+	request_body {
+		max_size 100MB
+	}
+
+	# Basic hardening headers.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/n8n-access.log
+		format json
+	}
+}
+
+# ---------------------------------------------------------------------------
+# NOTE: Do NOT add blocks for ollama:11434, comfyui:8188, or media-worker:8090.
+# Those services have no auth by design and must stay private on the Docker
+# network. If you ever need remote access to them, put them behind Caddy
+# `basic_auth` or an mTLS block — never expose them raw.
+#
+# ---- docker-compose snippet to add Caddy to the stack ---------------------
+# Append this service to docker-compose.yml (and set n8n WEBHOOK_URL/N8N_HOST
+# to your https domain). Caddy joins the same network so it can reach n8n:5678.
+#
+#   caddy:
+#     image: caddy:2
+#     restart: unless-stopped
+#     ports:
+#       - "80:80"
+#       - "443:443"
+#       - "443:443/udp"      # HTTP/3
+#     volumes:
+#       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+#       - caddy_data:/data
+#       - caddy_config:/config
+#       - caddy_logs:/var/log/caddy
+#     depends_on:
+#       - n8n
+#
+#   # add to top-level volumes:
+#   #   caddy_data:
+#   #   caddy_config:
+#   #   caddy_logs:
+#
+# After DNS points at the host and ports 80/443 are open, `docker compose up -d
+# caddy` will fetch a cert automatically. Set in .env:
+#   N8N_PROTOCOL=https
+#   N8N_HOST=n8n.yourdomain.com
+#   WEBHOOK_URL=https://n8n.yourdomain.com/
