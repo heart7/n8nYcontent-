@@ -1,0 +1,81 @@
+# AI Documentary Studio — CPU-ONLY stack (Windows / Docker Desktop, no NVIDIA GPU)
+# Differences vs docker-compose.yml:
+#   - No GPU reservations (would prevent containers starting on a CPU-only host).
+#   - ComfyUI removed (local SDXL is impractical on CPU) -> use Pollinations for images.
+#   - Smaller Ollama models + smaller Whisper model recommended (set in .env).
+#
+# Usage (from the ai-documentary-studio folder, inside WSL or a Docker-aware shell):
+#   docker compose -f docker-compose.cpu.yml up -d
+#
+# NOTE on volumes: on Docker Desktop/WSL2, prefer a Docker-managed named volume or
+# a WSL path for /data/renders rather than a raw C:\ path (avoids permission and
+# line-ending issues). This file uses a named volume `renders` for portability.
+
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+      - GENERIC_TIMEZONE=${TZ:-Europe/London}
+      - TZ=${TZ:-Europe/London}
+      - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - EXECUTIONS_TIMEOUT=10800          # 3h — CPU renders are slow
+      - EXECUTIONS_TIMEOUT_MAX=14400
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - renders:/data/renders
+    depends_on:
+      - postgres
+      - ollama
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    # No GPU block — runs on CPU.
+
+  media-worker:
+    build: ./media-worker
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - WHISPER_MODEL=${WHISPER_MODEL:-base}   # base/small on CPU; medium is slow
+    volumes:
+      - renders:/data/renders
+      - whisper_models:/models
+    # No GPU block — faster-whisper runs on CPU.
+
+volumes:
+  n8n_data:
+  pg_data:
+  ollama_data:
+  whisper_models:
+  renders:
