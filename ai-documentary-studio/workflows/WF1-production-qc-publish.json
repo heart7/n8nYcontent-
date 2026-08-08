@@ -1,0 +1,133 @@
+{
+  "name": "WF1 — Documentary Production, QC & Publish",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "weeks", "weeksInterval": 1, "triggerAtDay": [1], "triggerAtHour": 6 }] }
+      },
+      "id": "schedule",
+      "name": "Weekly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 360]
+    },
+    {
+      "parameters": {
+        "jsCode": "const topic = $json.topic || 'How Roman roads shaped modern Europe';\nconst slug = topic.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'').slice(0,40);\nconst date = new Date().toISOString().slice(0,10);\nconst video_id = `${date}_${slug}`;\nreturn [{ json: {\n  video_id, topic, target_duration_sec: 420, status: 'init',\n  media: $env.MEDIA_WORKER_URL, ollama: $env.OLLAMA_HOST\n}}];"
+      },
+      "id": "init",
+      "name": "Init Video + Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 360]
+    },
+    {
+      "parameters": {
+        "command": "=mkdir -p /data/renders/{{ $json.video_id }}/{00_input,01_research,02_script,03_assets/images,03_assets/maps,03_assets/commons,04_voice,05_subs,06_render/clips,07_thumb,08_seo,09_publish/rumble_package} /data/renders/_analytics"
+      },
+      "id": "mkdirs",
+      "name": "Create Folder Tree",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [660, 360]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.ollama }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_MAIN }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON. Never fabricate. Original expression only.\"},\n    {\"role\":\"user\",\"content\":\"Research the topic '{{ $json.topic }}' with 12-20 citable facts. Return {\\\"summary\\\":\\\"...\\\",\\\"facts\\\":[{\\\"claim\\\":\\\"...\\\",\\\"source_url\\\":\\\"...\\\",\\\"confidence\\\":0.9}]}\"}\n  ]\n}"
+      },
+      "id": "research",
+      "name": "Research (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 360]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Init Video + Manifest').item.json.ollama }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_FACT }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON.\"},\n    {\"role\":\"user\",\"content\":\"Verify these claims. Return {\\\"pass\\\":true,\\\"verdicts\\\":[{\\\"claim\\\":\\\"...\\\",\\\"status\\\":\\\"supported\\\"}]}. Claims: {{ JSON.stringify($json.message.content) }}\"}\n  ]\n}"
+      },
+      "id": "factcheck",
+      "name": "Fact Checker (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "conditions": [
+            {
+              "leftValue": "={{ JSON.parse($json.message.content).pass }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "gate-facts",
+      "name": "Gate: Facts Supported",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 360]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/probe",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Init Video + Manifest').item.json.video_id }}\", \"file\": \"06_render/final.mp4\" }"
+      },
+      "id": "probe-final",
+      "name": "Probe Final (Render Gate)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $json;\nconst ok = p.has_video && p.has_audio && p.duration_sec > 30;\nif (!ok) throw new Error('Render gate failed: ' + JSON.stringify(p));\nreturn [{ json: { render_ok: true, ...p } }];"
+      },
+      "id": "quality-gates",
+      "name": "QUALITY GATES",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "throw new Error('Rejected: facts not supported — see factcheck output. No upload.');"
+      },
+      "id": "reject",
+      "name": "Reject (no upload)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 480]
+    }
+  ],
+  "connections": {
+    "Weekly Schedule": { "main": [[{ "node": "Init Video + Manifest", "type": "main", "index": 0 }]] },
+    "Init Video + Manifest": { "main": [[{ "node": "Create Folder Tree", "type": "main", "index": 0 }]] },
+    "Create Folder Tree": { "main": [[{ "node": "Research (Ollama)", "type": "main", "index": 0 }]] },
+    "Research (Ollama)": { "main": [[{ "node": "Fact Checker (Ollama)", "type": "main", "index": 0 }]] },
+    "Fact Checker (Ollama)": { "main": [[{ "node": "Gate: Facts Supported", "type": "main", "index": 0 }]] },
+    "Gate: Facts Supported": {
+      "main": [
+        [{ "node": "Probe Final (Render Gate)", "type": "main", "index": 0 }],
+        [{ "node": "Reject (no upload)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Probe Final (Render Gate)": { "main": [[{ "node": "QUALITY GATES", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionTimeout": 7200 },
+  "pinData": {}
+}
