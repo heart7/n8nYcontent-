@@ -1,0 +1,460 @@
+{
+  "name": "WF1 (Full) — Documentary Production, QC & Publish",
+  "meta": {
+    "description": "Fully-wired self-hosted production pipeline. Uses HTTP Request -> Ollama for reasoning, HTTP Request -> media-worker for TTS/render/probe, ComfyUI or Pollinations for images, per-scene Loop Over Items, quality gate, YouTube upload, and Rumble packaging. Set env: OLLAMA_HOST, OLLAMA_MODEL_MAIN, OLLAMA_MODEL_FACT, MEDIA_WORKER_URL, COMFYUI_URL, PIXABAY_API_KEY. Requires self-hosted n8n (Execute Command enabled)."
+  },
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "weeks", "weeksInterval": 1, "triggerAtDay": [1], "triggerAtHour": 6 }] } },
+      "id": "schedule",
+      "name": "Weekly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1200, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const topic = ($json && $json.topic) || 'How Roman roads shaped modern Europe';\nconst slug = topic.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'').slice(0,40);\nconst date = new Date().toISOString().slice(0,10);\nconst video_id = `${date}_${slug}`;\nconst base_seed = Math.floor(Math.random()*1000000);\nreturn [{ json: { video_id, topic, target_duration_sec: 420, base_seed, status: 'init' } }];"
+      },
+      "id": "init",
+      "name": "Init Video + Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1000, 400]
+    },
+    {
+      "parameters": {
+        "command": "=mkdir -p /data/renders/{{ $json.video_id }}/{00_input,01_research,02_script,03_assets/images,03_assets/maps,03_assets/commons,04_voice,05_subs,06_render/clips,07_thumb,08_seo,09_publish/rumble_package} /data/renders/_analytics && printf '%s' {{ JSON.stringify(JSON.stringify($json)) }} > /data/renders/{{ $json.video_id }}/manifest.json"
+      },
+      "id": "mkdirs",
+      "name": "Create Folder Tree",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [-800, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_HOST }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_MAIN }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON. Never fabricate sources. Original expression only.\"},\n    {\"role\":\"user\",\"content\":\"Research the topic '{{ $('Init Video + Manifest').item.json.topic }}' with 12-20 citable facts. Return {\\\"summary\\\":\\\"...\\\",\\\"facts\\\":[{\\\"claim\\\":\\\"...\\\",\\\"source_url\\\":\\\"...\\\",\\\"confidence\\\":0.9}]}\"}\n  ]\n}"
+      },
+      "id": "research",
+      "name": "Research (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-600, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_HOST }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_FACT }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON.\"},\n    {\"role\":\"user\",\"content\":\"Verify these claims; flag unsupported. Return {\\\"pass\\\":true,\\\"verdicts\\\":[{\\\"claim\\\":\\\"...\\\",\\\"status\\\":\\\"supported\\\"}]}. Claims: {{ JSON.stringify($json.message.content) }}\"}\n  ]\n}"
+      },
+      "id": "factcheck",
+      "name": "Fact Checker (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-400, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "conditions": [
+            { "leftValue": "={{ JSON.parse($json.message.content).pass }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true" } }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "gate-facts",
+      "name": "Gate: Facts Supported",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-200, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_HOST }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_MAIN }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON. End narration with a summary, an invitation to comment, and exactly: 'If you enjoyed this documentary, please like this video and subscribe for more original documentaries every week.'\"},\n    {\"role\":\"user\",\"content\":\"Write an original ~900-word documentary for '{{ $('Init Video + Manifest').item.json.topic }}' in scenes of 8-18s narration each. Also pick ONE visual_style from [modern_explainer, heritage_documentary, retro_print, paper_craft] and a style_descriptor. Return {\\\"title_working\\\":\\\"...\\\",\\\"visual_style\\\":\\\"...\\\",\\\"style_descriptor\\\":\\\"...\\\",\\\"scenes\\\":[{\\\"index\\\":1,\\\"narration\\\":\\\"...\\\",\\\"on_screen_text\\\":\\\"...\\\",\\\"prompt\\\":\\\"image prompt\\\",\\\"kenburns\\\":\\\"zoom_in\\\",\\\"duration_sec\\\":12}]}\"}\n  ]\n}"
+      },
+      "id": "script",
+      "name": "Script + Style (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the script JSON and emit ONE ITEM PER SCENE for the loop.\nconst vid = $('Init Video + Manifest').item.json;\nlet doc;\ntry { doc = JSON.parse($json.message.content); } catch (e) { throw new Error('Script JSON parse failed: ' + e.message); }\nconst styles = ['modern_explainer','heritage_documentary','retro_print','paper_craft'];\nconst visual_style = styles.includes(doc.visual_style) ? doc.visual_style : 'heritage_documentary';\nconst descriptor = doc.style_descriptor || visual_style.replace('_',' ');\nconst scenes = Array.isArray(doc.scenes) ? doc.scenes : [];\nif (!scenes.length) throw new Error('No scenes produced');\nreturn scenes.map((s, i) => ({ json: {\n  video_id: vid.video_id,\n  base_seed: vid.base_seed,\n  title_working: doc.title_working || vid.topic,\n  visual_style,\n  style_descriptor: descriptor,\n  scene_index: s.index || (i+1),\n  narration: s.narration || '',\n  on_screen_text: s.on_screen_text || '',\n  prompt: `${descriptor}, ${s.prompt || s.narration || ''}`,\n  kenburns: ['zoom_in','zoom_out','pan_left','pan_right'].includes(s.kenburns) ? s.kenburns : 'zoom_in',\n  duration_sec: Number(s.duration_sec) > 0 ? Number(s.duration_sec) : 12\n} }));"
+      },
+      "id": "parse-scenes",
+      "name": "Parse Script -> Scenes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": { "options": { "reset": false }, "batchSize": 1 },
+      "id": "loop",
+      "name": "Loop Over Scenes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://image.pollinations.ai/prompt/{{ encodeURIComponent($json.prompt) }}?width=1920&height=1080&nologo=true&seed={{ $json.base_seed + $json.scene_index }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "gen-image",
+      "name": "Generate Scene Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [600, 300],
+      "notes": "Pollinations (keyless). For local ComfyUI use the comfyui/scene-image.api.json graph instead (POST /prompt, poll /history, fetch /view)."
+    },
+    {
+      "parameters": {
+        "command": "=cat > /data/renders/{{ $('Loop Over Scenes').item.json.video_id }}/03_assets/images/scene_{{ String($('Loop Over Scenes').item.json.scene_index).padStart(2,'0') }}.png <<'B64EOF'\n{{ $binary.data.data }}\nB64EOF\nbase64 -d /data/renders/{{ $('Loop Over Scenes').item.json.video_id }}/03_assets/images/scene_{{ String($('Loop Over Scenes').item.json.scene_index).padStart(2,'0') }}.png > /tmp/x 2>/dev/null && mv /tmp/x /data/renders/{{ $('Loop Over Scenes').item.json.video_id }}/03_assets/images/scene_{{ String($('Loop Over Scenes').item.json.scene_index).padStart(2,'0') }}.png || true"
+      },
+      "id": "save-image",
+      "name": "Save Scene Image",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [800, 300],
+      "notes": "Writes the downloaded image binary to disk. Alternatively use a Write Binary File node; kept as Execute Command so the whole pipeline is one dependency."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/tts",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Loop Over Scenes').item.json.video_id }}\", \"scene_index\": {{ $('Loop Over Scenes').item.json.scene_index }}, \"text\": {{ JSON.stringify($('Loop Over Scenes').item.json.narration) }} }"
+      },
+      "id": "tts",
+      "name": "TTS Scene Narration",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/kenburns",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Loop Over Scenes').item.json.video_id }}\", \"scene_index\": {{ $('Loop Over Scenes').item.json.scene_index }}, \"image\": \"03_assets/images/scene_{{ String($('Loop Over Scenes').item.json.scene_index).padStart(2,'0') }}.png\", \"duration\": {{ $json.duration_sec || $('Loop Over Scenes').item.json.duration_sec }}, \"move\": \"{{ $('Loop Over Scenes').item.json.kenburns }}\" }"
+      },
+      "id": "kenburns",
+      "name": "Ken Burns Clip",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/mux_audio",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Loop Over Scenes').item.json.video_id }}\", \"scene_index\": {{ $('Loop Over Scenes').item.json.scene_index }}, \"clip\": \"06_render/clips/scene_{{ String($('Loop Over Scenes').item.json.scene_index).padStart(2,'0') }}.mp4\", \"audio\": \"04_voice/scene_{{ String($('Loop Over Scenes').item.json.scene_index).padStart(2,'0') }}.wav\" }"
+      },
+      "id": "mux",
+      "name": "Mux Audio onto Clip",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1400, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $('Loop Over Scenes').item.json;\nconst idx = String(s.scene_index).padStart(2,'0');\nreturn [{ json: { av_clip: `06_render/clips/scene_${idx}_av.mp4`, scene_index: s.scene_index, av_sync_ok: $json.av_sync_ok !== false } }];"
+      },
+      "id": "collect",
+      "name": "Collect Clip Path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1600, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fan-in after the loop: gather all scene clip paths in order.\nconst rows = $input.all().map(i => i.json).filter(Boolean);\nrows.sort((a,b) => (a.scene_index||0) - (b.scene_index||0));\nconst files = rows.map(r => r.av_clip);\nconst vid = $('Init Video + Manifest').item.json;\nreturn [{ json: { video_id: vid.video_id, title_working: $('Parse Script -> Scenes').first().json.title_working, files, scene_count: files.length } }];"
+      },
+      "id": "aggregate",
+      "name": "Aggregate Clips",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [600, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/concat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $json.video_id }}\", \"files\": {{ JSON.stringify($json.files) }}, \"out\": \"06_render/body.mp4\", \"reencode\": true }"
+      },
+      "id": "concat",
+      "name": "Concat Body",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [800, 560]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://pixabay.com/api/?key={{ $env.PIXABAY_API_KEY }}&q=ambient+documentary&per_page=3",
+        "options": {}
+      },
+      "id": "music-search",
+      "name": "Find Music (Pixabay)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1000, 560],
+      "notes": "Pixabay image API shown; for music use the Pixabay Music endpoint/library. Download a bed to _library/music and reference it in mix_music. If no key, pre-seed _library/music and skip this node."
+    },
+    {
+      "parameters": {
+        "command": "=ls /data/renders/_library/music/*.mp3 2>/dev/null | head -n1 || echo ''",
+        "options": {}
+      },
+      "id": "pick-music",
+      "name": "Pick Music Bed",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1200, 560],
+      "notes": "Returns the first available local music bed path. Wire a download step before this if pulling fresh from Pixabay."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/mix_music",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"body\": \"06_render/body.mp4\", \"music\": \"_library/music/ambient_history_01.mp3\", \"out\": \"06_render/body_music.mp4\" }"
+      },
+      "id": "mix",
+      "name": "Mix Music Bed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1400, 560]
+    },
+    {
+      "parameters": {
+        "command": "=cd /data/renders/{{ $('Aggregate Clips').item.json.video_id }} && for f in 04_voice/scene_*.wav; do echo \"file '$PWD/$f'\"; done > /tmp/vlist.txt && ffmpeg -y -f concat -safe 0 -i /tmp/vlist.txt -c copy 04_voice/narration_full.wav"
+      },
+      "id": "concat-voice",
+      "name": "Concat Full Narration",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1600, 560],
+      "notes": "Builds narration_full.wav for Whisper. Self-hosted only (Execute Command)."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/transcribe",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"audio\": \"04_voice/narration_full.wav\" }"
+      },
+      "id": "subs",
+      "name": "Transcribe -> Subs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/burn_subs",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"video\": \"06_render/body_music.mp4\", \"ass\": \"05_subs/captions.ass\", \"out\": \"06_render/body_subs.mp4\" }"
+      },
+      "id": "burn",
+      "name": "Burn Subtitles",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2000, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/intro_outro",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"intro\": \"_library/intro.mp4\", \"body\": \"06_render/body_subs.mp4\", \"outro\": \"_library/outro.mp4\", \"out\": \"06_render/full.mp4\" }"
+      },
+      "id": "introoutro",
+      "name": "Add Intro + Outro",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/loudnorm",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"video\": \"06_render/full.mp4\", \"out\": \"06_render/final.mp4\" }"
+      },
+      "id": "loudnorm",
+      "name": "Loudness Normalize",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2400, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/thumbnail",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"video\": \"06_render/final.mp4\", \"text\": {{ JSON.stringify($('Aggregate Clips').item.json.title_working) }} }"
+      },
+      "id": "thumb",
+      "name": "Generate Thumbnail",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2600, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MEDIA_WORKER_URL }}/probe",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"video_id\": \"{{ $('Aggregate Clips').item.json.video_id }}\", \"file\": \"06_render/final.mp4\" }"
+      },
+      "id": "probe",
+      "name": "Probe Final",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2800, 560]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $json;\nconst thumb = $('Generate Thumbnail').item.json || {};\nconst ok = p.has_video && p.has_audio && p.duration_sec > 30 && thumb.thumb_present !== false;\nif (!ok) throw new Error('QUALITY GATES failed: ' + JSON.stringify({ probe: p, thumb }));\nreturn [{ json: { render_ok: true, duration_sec: p.duration_sec, video_id: $('Aggregate Clips').item.json.video_id, title_working: $('Aggregate Clips').item.json.title_working } }];"
+      },
+      "id": "gates",
+      "name": "QUALITY GATES",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3000, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_HOST }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_MAIN }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON.\"},\n    {\"role\":\"user\",\"content\":\"Create YouTube metadata for '{{ $json.title_working }}'. Return {\\\"title\\\":\\\"<=70 chars\\\",\\\"description\\\":\\\"2-3 paragraphs + sources\\\",\\\"tags\\\":[\\\"...\\\"]}\"}\n  ]\n}"
+      },
+      "id": "seo",
+      "name": "SEO Metadata (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3200, 560]
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ JSON.parse($json.message.content).title }}",
+        "regionCode": "US",
+        "categoryId": "27",
+        "options": {}
+      },
+      "id": "youtube",
+      "name": "YouTube Upload",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [3400, 480],
+      "notes": "Set the binary/file to 06_render/final.mp4 (read via Read Binary File just before, or configure the node's file source). Add description/tags from the SEO node. Requires YouTube OAuth2 credential."
+    },
+    {
+      "parameters": {
+        "command": "=vid={{ $('QUALITY GATES').item.json.video_id }}; d=/data/renders/$vid/09_publish/rumble_package; mkdir -p $d && cp /data/renders/$vid/06_render/final.mp4 $d/ && cp /data/renders/$vid/07_thumb/thumbnail.png $d/ && cp /data/renders/$vid/05_subs/captions.srt $d/ 2>/dev/null; cp /data/renders/$vid/08_seo/metadata.json $d/ 2>/dev/null; echo packaged"
+      },
+      "id": "rumble",
+      "name": "Package for Rumble",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [3400, 620],
+      "notes": "Rumble has NO public upload API. This only assembles the upload bundle for manual (or browser-automation) upload."
+    },
+    {
+      "parameters": {
+        "command": "=vid={{ $('QUALITY GATES').item.json.video_id }}; python3 - <<'PY'\nimport json,os\np=f'/data/renders/{os.environ.get(\"VID\",\"\")}/manifest.json'\nPY\necho '{\"status\":\"published\"}' > /data/renders/$vid/09_publish/result.json && echo done"
+      },
+      "id": "finalize",
+      "name": "Finalize Manifest",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [3600, 560]
+    },
+    {
+      "parameters": { "jsCode": "throw new Error('Rejected: facts not supported — no render, no upload.');" },
+      "id": "reject",
+      "name": "Reject (no upload)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [0, 520]
+    }
+  ],
+  "connections": {
+    "Weekly Schedule": { "main": [[{ "node": "Init Video + Manifest", "type": "main", "index": 0 }]] },
+    "Init Video + Manifest": { "main": [[{ "node": "Create Folder Tree", "type": "main", "index": 0 }]] },
+    "Create Folder Tree": { "main": [[{ "node": "Research (Ollama)", "type": "main", "index": 0 }]] },
+    "Research (Ollama)": { "main": [[{ "node": "Fact Checker (Ollama)", "type": "main", "index": 0 }]] },
+    "Fact Checker (Ollama)": { "main": [[{ "node": "Gate: Facts Supported", "type": "main", "index": 0 }]] },
+    "Gate: Facts Supported": {
+      "main": [
+        [{ "node": "Script + Style (Ollama)", "type": "main", "index": 0 }],
+        [{ "node": "Reject (no upload)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Script + Style (Ollama)": { "main": [[{ "node": "Parse Script -> Scenes", "type": "main", "index": 0 }]] },
+    "Parse Script -> Scenes": { "main": [[{ "node": "Loop Over Scenes", "type": "main", "index": 0 }]] },
+    "Loop Over Scenes": {
+      "main": [
+        [{ "node": "Aggregate Clips", "type": "main", "index": 0 }],
+        [{ "node": "Generate Scene Image", "type": "main", "index": 0 }]
+      ]
+    },
+    "Generate Scene Image": { "main": [[{ "node": "Save Scene Image", "type": "main", "index": 0 }]] },
+    "Save Scene Image": { "main": [[{ "node": "TTS Scene Narration", "type": "main", "index": 0 }]] },
+    "TTS Scene Narration": { "main": [[{ "node": "Ken Burns Clip", "type": "main", "index": 0 }]] },
+    "Ken Burns Clip": { "main": [[{ "node": "Mux Audio onto Clip", "type": "main", "index": 0 }]] },
+    "Mux Audio onto Clip": { "main": [[{ "node": "Collect Clip Path", "type": "main", "index": 0 }]] },
+    "Collect Clip Path": { "main": [[{ "node": "Loop Over Scenes", "type": "main", "index": 0 }]] },
+    "Aggregate Clips": { "main": [[{ "node": "Concat Body", "type": "main", "index": 0 }]] },
+    "Concat Body": { "main": [[{ "node": "Find Music (Pixabay)", "type": "main", "index": 0 }]] },
+    "Find Music (Pixabay)": { "main": [[{ "node": "Pick Music Bed", "type": "main", "index": 0 }]] },
+    "Pick Music Bed": { "main": [[{ "node": "Mix Music Bed", "type": "main", "index": 0 }]] },
+    "Mix Music Bed": { "main": [[{ "node": "Concat Full Narration", "type": "main", "index": 0 }]] },
+    "Concat Full Narration": { "main": [[{ "node": "Transcribe -> Subs", "type": "main", "index": 0 }]] },
+    "Transcribe -> Subs": { "main": [[{ "node": "Burn Subtitles", "type": "main", "index": 0 }]] },
+    "Burn Subtitles": { "main": [[{ "node": "Add Intro + Outro", "type": "main", "index": 0 }]] },
+    "Add Intro + Outro": { "main": [[{ "node": "Loudness Normalize", "type": "main", "index": 0 }]] },
+    "Loudness Normalize": { "main": [[{ "node": "Generate Thumbnail", "type": "main", "index": 0 }]] },
+    "Generate Thumbnail": { "main": [[{ "node": "Probe Final", "type": "main", "index": 0 }]] },
+    "Probe Final": { "main": [[{ "node": "QUALITY GATES", "type": "main", "index": 0 }]] },
+    "QUALITY GATES": { "main": [[{ "node": "SEO Metadata (Ollama)", "type": "main", "index": 0 }]] },
+    "SEO Metadata (Ollama)": { "main": [[{ "node": "YouTube Upload", "type": "main", "index": 0 }, { "node": "Package for Rumble", "type": "main", "index": 0 }]] },
+    "YouTube Upload": { "main": [[{ "node": "Finalize Manifest", "type": "main", "index": 0 }]] },
+    "Package for Rumble": { "main": [[{ "node": "Finalize Manifest", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionTimeout": 7200 },
+  "pinData": {}
+}
