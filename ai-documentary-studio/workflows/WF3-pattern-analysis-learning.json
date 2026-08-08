@@ -1,0 +1,47 @@
+{
+  "name": "WF3 — Pattern Analysis & Learning",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "weeks", "weeksInterval": 1, "triggerAtDay": [1], "triggerAtHour": 4 }] }
+      },
+      "id": "sched",
+      "name": "Weekly (before WF1)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_HOST }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.OLLAMA_MODEL_MAIN }}\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"messages\": [\n    {\"role\":\"system\",\"content\":\"Output ONLY valid JSON.\"},\n    {\"role\":\"user\",\"content\":\"From these metrics, extract 3-5 concrete improvements + prompt_adjustments. Return {\\\"learnings\\\":[\\\"...\\\"],\\\"prompt_adjustments\\\":{\\\"hook\\\":\\\"...\\\",\\\"pacing\\\":\\\"...\\\"}}. Metrics: {{ JSON.stringify($json) }}\"}\n  ]\n}"
+      },
+      "id": "learn",
+      "name": "Analytics & Learning (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "notes": "Add a YouTube Analytics API HTTP node upstream (OAuth2): views, CTR, avg view duration, retention, subscriber conversion."
+    },
+    {
+      "parameters": {
+        "command": "=printf '%s\\n' {{ JSON.stringify(JSON.stringify(JSON.parse($json.message.content))) }} >> /data/renders/_analytics/learnings.jsonl"
+      },
+      "id": "append",
+      "name": "Append learnings.jsonl",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [900, 300],
+      "notes": "WF1 Trend/Script agents read the latest prompt_adjustments from here."
+    }
+  ],
+  "connections": {
+    "Weekly (before WF1)": { "main": [[{ "node": "Analytics & Learning (Ollama)", "type": "main", "index": 0 }]] },
+    "Analytics & Learning (Ollama)": { "main": [[{ "node": "Append learnings.jsonl", "type": "main", "index": 0 }]] }
+  },
+  "settings": {},
+  "pinData": {}
+}
