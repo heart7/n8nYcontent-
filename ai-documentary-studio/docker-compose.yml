@@ -1,0 +1,113 @@
+# AI Documentary Studio — full self-hosted stack
+# Requires: Docker + Docker Compose v2. GPU strongly recommended for image/video models.
+# Copy .env.example -> .env and fill values before `docker compose up -d`.
+
+services:
+  # ------------------------------------------------------------------ n8n
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=${N8N_HOST}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=${N8N_PROTOCOL}
+      - WEBHOOK_URL=${WEBHOOK_URL}
+      - GENERIC_TIMEZONE=${TZ}
+      - TZ=${TZ}
+      # CRITICAL: allow the Execute Command node to run ffmpeg/edge-tts/whisper CLIs
+      - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - EXECUTIONS_TIMEOUT=7200          # 2h ceiling for long renders
+      - EXECUTIONS_TIMEOUT_MAX=10800
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
+      # Postgres backing store
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - /data/renders:/data/renders          # shared render volume (matches ffmpeg worker)
+    depends_on:
+      - postgres
+      - ollama
+
+  # -------------------------------------------------------- custom n8n image
+  # NOTE: the stock n8n image does NOT ship ffmpeg/edge-tts/whisper.
+  # Build a custom image (see SETUP.md ▸ "Custom n8n image") so the Execute
+  # Command node can call: ffmpeg, ffprobe, edge-tts, faster-whisper, python3.
+  # Then set `image:` above to your built tag, e.g. ai-doc-n8n:latest.
+  # RECOMMENDED alternative: keep stock n8n, call the media-worker over HTTP.
+
+  # ------------------------------------------------------------------ Postgres
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  # ------------------------------------------------------------------ Ollama (LLM)
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    # GPU (NVIDIA) — comment out if CPU-only
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # ------------------------------------------------------------------ ComfyUI (SD/FLUX images)
+  comfyui:
+    image: yanwk/comfyui-boot:latest      # or your own ComfyUI image
+    restart: unless-stopped
+    ports:
+      - "8188:8188"
+    volumes:
+      - comfy_models:/root/ComfyUI/models
+      - /data/renders:/data/renders
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # -------------------------------------------------- media sidecar (TTS + ASR + ffmpeg)
+  media-worker:
+    build: ./media-worker
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - /data/renders:/data/renders
+      - whisper_models:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  n8n_data:
+  pg_data:
+  ollama_data:
+  comfy_models:
+  whisper_models:
