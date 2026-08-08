@@ -1,0 +1,40 @@
+{
+  "name": "WF4 — Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "err-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [260, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json;\nconst rec = {\n  ts: new Date().toISOString(),\n  workflow: e.workflow?.name || null,\n  video_id: e.execution?.customData?.video_id || null,\n  node: e.execution?.lastNodeExecuted || null,\n  message: e.execution?.error?.message || null,\n  stack: e.execution?.error?.stack || null,\n  stage: e.execution?.customData?.stage || null\n};\nreturn [{ json: rec }];"
+      },
+      "id": "build-record",
+      "name": "Build Error Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "command": "=printf '%s\\n' {{ JSON.stringify(JSON.stringify($json)) }} >> /data/renders/_analytics/errors.jsonl"
+      },
+      "id": "append-log",
+      "name": "Append errors.jsonl",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [700, 300],
+      "notes": "Self-hosted only. Requires execute command enabled. Add a Notify node (Email/Slack/Telegram) after this using fields from Build Error Record."
+    }
+  ],
+  "connections": {
+    "Error Trigger": { "main": [[{ "node": "Build Error Record", "type": "main", "index": 0 }]] },
+    "Build Error Record": { "main": [[{ "node": "Append errors.jsonl", "type": "main", "index": 0 }]] }
+  },
+  "settings": {},
+  "pinData": {}
+}
